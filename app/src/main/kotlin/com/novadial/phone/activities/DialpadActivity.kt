@@ -266,7 +266,7 @@ class DialpadActivity : SimpleActivity() {
     }
 
     private fun addNumberToContact() {
-        startAddContactIntent(binding.dialpadInput.value)
+        startAddContactIntent(dialpadNumber)
     }
 
     private fun dialpadPressed(char: Char, view: View?) {
