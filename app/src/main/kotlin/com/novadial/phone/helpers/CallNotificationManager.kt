@@ -6,11 +6,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager.IMPORTANCE_DEFAULT
 import android.app.NotificationManager.IMPORTANCE_HIGH
 import android.app.PendingIntent
+import android.app.Person
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.telecom.Call
 import android.widget.RemoteViews
 import org.fossify.commons.extensions.notificationManager
@@ -26,6 +30,7 @@ import com.novadial.phone.extensions.config
 import com.novadial.phone.models.AudioRoute
 
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import com.novadial.phone.models.CallContact
 
 class CallNotificationManager(private val context: Context) {
@@ -33,7 +38,9 @@ class CallNotificationManager(private val context: Context) {
         private const val CALL_NOTIFICATION_ID = 42
         private const val ACCEPT_CALL_CODE = 0
         private const val DECLINE_CALL_CODE = 1
+        private const val MIN_POST_INTERVAL_MS = 250L
         private var postedFullScreenIntentCallKey: String? = null
+        private var lowPriorityCallKey: String? = null
     }
 
     private val notificationManager = context.notificationManager
@@ -43,9 +50,18 @@ class CallNotificationManager(private val context: Context) {
     private var lastPostedContact: CallContact? = null
     private var lastPostedAvatar: Bitmap? = null
     private val createdChannels = mutableSetOf<String>()
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastPostTime = 0L
+    private var pendingNotification: Notification? = null
+    private val postPending = Runnable { pendingNotification?.let { publish(it) } }
+
+    // Call before CallManager learns about the call, so no listener refresh can post a heads-up first
+    fun markLowPriority(call: Call) {
+        lowPriorityCallKey = getCallKey(call)
+    }
 
     @SuppressLint("NewApi")
-    fun setupNotification(lowPriority: Boolean = false) {
+    fun setupNotification() {
         val activeOrHeldCall = CallManager.getActiveCall() ?: CallManager.getHeldCall()
         val ringingCall = CallManager.getRingingCall()
         val targetCall = activeOrHeldCall ?: ringingCall ?: CallManager.getPrimaryCall()
@@ -72,7 +88,7 @@ class CallNotificationManager(private val context: Context) {
         }
         val initialAvatar = if (lastPostedCallHandle == currentHandle) lastPostedAvatar else null
 
-        postNotificationInternal(targetCall, initialContact, initialAvatar, lowPriority, token)
+        postNotificationInternal(targetCall, initialContact, initialAvatar, token)
 
         // Async pass: load full contact details & photo, then refresh
         getCallContact(context.applicationContext, targetCall) { callContact ->
@@ -82,7 +98,7 @@ class CallNotificationManager(private val context: Context) {
                 lastPostedContact = callContact
                 lastPostedAvatar = callContactAvatar
             }
-            postNotificationInternal(targetCall, callContact, callContactAvatar, lowPriority, token)
+            postNotificationInternal(targetCall, callContact, callContactAvatar, token)
         }
     }
 
@@ -91,7 +107,6 @@ class CallNotificationManager(private val context: Context) {
         targetCall: Call,
         callContact: CallContact,
         callContactAvatar: Bitmap?,
-        lowPriority: Boolean,
         token: Long
     ) {
         if (token != currentSessionToken) return
@@ -109,7 +124,9 @@ class CallNotificationManager(private val context: Context) {
         // Suppress FSI when there is already an active call (call-waiting scenario),
         // or when FSI has already been posted for this ringing call session,
         // or when CallActivity is already in the foreground.
-        val isHighPriority = callState == Call.STATE_RINGING && activeOrHeldCall == null && !lowPriority
+        // No heads-up while the full-screen call screen is showing or the user chose it over the notification.
+        val isHighPriority = callState == Call.STATE_RINGING && activeOrHeldCall == null &&
+            lowPriorityCallKey != callKey && !CallActivity.isInForeground
         val shouldAttachFsi = isHighPriority && postedFullScreenIntentCallKey != callKey && !CallActivity.isInForeground
         val channelId = if (isHighPriority) "simple_dialer_call_high_priority" else "simple_dialer_call"
         createNotificationChannel(isHighPriority, channelId)
@@ -174,15 +191,16 @@ class CallNotificationManager(private val context: Context) {
         val currentRoute = CallManager.getCallAudioRoute()
         val isSpeakerOn = currentRoute == AudioRoute.SPEAKER
 
+        val isCallActiveOrDialing = callState == Call.STATE_ACTIVE ||
+                callState == Call.STATE_DIALING ||
+                callState == Call.STATE_CONNECTING ||
+                callState == Call.STATE_HOLDING
+
         val collapsedView = RemoteViews(context.packageName, R.layout.call_notification).apply {
             setText(R.id.notification_caller_name, callerName)
             setText(R.id.notification_call_status, context.getString(contentTextId))
             setVisibleIf(R.id.notification_accept_call, callState == Call.STATE_RINGING)
 
-            val isCallActiveOrDialing = callState == Call.STATE_ACTIVE ||
-                    callState == Call.STATE_DIALING ||
-                    callState == Call.STATE_CONNECTING ||
-                    callState == Call.STATE_HOLDING
             setVisibleIf(R.id.notification_toggle_mute, isCallActiveOrDialing)
             setVisibleIf(R.id.notification_toggle_speaker, isCallActiveOrDialing)
 
@@ -232,12 +250,49 @@ class CallNotificationManager(private val context: Context) {
             .setContentIntent(openAppPendingIntent)
             .setDeleteIntent(deletePendingIntent)
             .setCategory(Notification.CATEGORY_CALL)
-            .setCustomContentView(collapsedView)
             .setOngoing(true)
             .setUsesChronometer(callState == Call.STATE_ACTIVE)
             .setChannelId(channelId)
-            .setStyle(Notification.DecoratedCustomViewStyle())
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+
+        // CallStyle is what the system ranks at the top of the notification shade
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && context.config.useSystemCallNotification) {
+            val person = Person.Builder()
+                .setName(callerName)
+                .setImportant(true)
+                .apply {
+                    if (callContactAvatar != null) {
+                        setIcon(Icon.createWithBitmap(callContactAvatarHelper.getCircularBitmap(callContactAvatar)))
+                    }
+                }
+                .build()
+
+            val style = if (callState == Call.STATE_RINGING) {
+                Notification.CallStyle.forIncomingCall(person, declinePendingIntent, acceptPendingIntent)
+            } else {
+                Notification.CallStyle.forOngoingCall(person, declinePendingIntent)
+            }
+            builder.setStyle(style).setContentText(context.getString(contentTextId))
+
+            if (isCallActiveOrDialing) {
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(context, R.drawable.ic_microphone_off_vector),
+                        context.getString(if (isMuted) R.string.unmute else R.string.mute),
+                        mutePendingIntent
+                    ).build()
+                )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(context, R.drawable.ic_volume_up_vector),
+                        context.getString(if (isSpeakerOn) R.string.speaker_off else R.string.audio_route_speaker),
+                        speakerPendingIntent
+                    ).build()
+                )
+            }
+        } else {
+            builder.setCustomContentView(collapsedView).setStyle(Notification.DecoratedCustomViewStyle())
+        }
 
         if (shouldAttachFsi) {
             builder.setFullScreenIntent(openAppPendingIntent, true)
@@ -247,20 +302,40 @@ class CallNotificationManager(private val context: Context) {
         val notification = builder.build()
         if (token != currentSessionToken) return
         if (targetCall.getStateCompat() == callState || CallManager.getState() == callState) {
-            val service = context as? Service
-            if (service != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    service.startForeground(
-                        CALL_NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                    )
-                } else {
-                    service.startForeground(CALL_NOTIFICATION_ID, notification)
-                }
+            throttledPublish(notification)
+        }
+    }
+
+    // Android drops updates above 5 per second, which can lose the last call state (e.g. "answered")
+    @Synchronized
+    private fun throttledPublish(notification: Notification) {
+        handler.removeCallbacks(postPending)
+        val wait = lastPostTime + MIN_POST_INTERVAL_MS - SystemClock.elapsedRealtime()
+        if (wait <= 0) {
+            publish(notification)
+        } else {
+            pendingNotification = notification
+            handler.postDelayed(postPending, wait)
+        }
+    }
+
+    @Synchronized
+    private fun publish(notification: Notification) {
+        pendingNotification = null
+        lastPostTime = SystemClock.elapsedRealtime()
+        val service = context as? Service
+        if (service != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                service.startForeground(
+                    CALL_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                )
             } else {
-                notificationManager.notify(CALL_NOTIFICATION_ID, notification)
+                service.startForeground(CALL_NOTIFICATION_ID, notification)
             }
+        } else {
+            notificationManager.notify(CALL_NOTIFICATION_ID, notification)
         }
     }
 
@@ -291,6 +366,12 @@ class CallNotificationManager(private val context: Context) {
         lastPostedContact = null
         lastPostedAvatar = null
         postedFullScreenIntentCallKey = null
+        lowPriorityCallKey = null
+        synchronized(this) {
+            lastPostTime = 0L
+            handler.removeCallbacks(postPending)
+            pendingNotification = null
+        }
         val service = context as? Service
         if (service != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {

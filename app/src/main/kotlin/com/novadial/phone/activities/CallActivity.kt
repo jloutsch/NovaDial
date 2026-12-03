@@ -1358,6 +1358,7 @@ class CallActivity : SimpleActivity() {
     // ── Floating Button ────────────────────────────────────────────────────
 
     private fun startFloatingButton(phoneNumber: String? = null) {
+        if (!config.showFloatingCallButton) return
         if (Settings.canDrawOverlays(this)) {
             val intent = Intent(this, FloatingButtonService::class.java).apply {
                 putExtra("phone_number", phoneNumber)

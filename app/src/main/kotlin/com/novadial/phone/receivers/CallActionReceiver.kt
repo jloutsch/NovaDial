@@ -54,7 +54,8 @@ class CallActionReceiver : BroadcastReceiver() {
                 if (state != Call.STATE_DISCONNECTED && state != Call.STATE_DISCONNECTING) {
                     val inCallService = CallManager.inCallService
                     if (inCallService != null) {
-                        CallNotificationManager(context).setupNotification()
+                        // Post via the service: CallStyle must stay a foreground-service notification
+                        CallNotificationManager(inCallService).setupNotification()
                     }
                 }
             }
