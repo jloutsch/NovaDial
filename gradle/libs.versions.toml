@@ -22,6 +22,13 @@ ezvcard = "0.12.2"
 indicatorFastScroll = "c7873f7168"
 autofitTextView = "0.2.1"
 libphonenumberVersion = "9.0.35"
+#Call recording (Shizuku API + scrcpy-server binary: downloaded at build time for foss/gplay only, never for core)
+shizuku = "13.1.5"
+# scrcpy: keep on the latest release. The server refuses a client whose version string differs, so the
+# imported/bundled file must be exactly this version. Before bumping, check that the audio protocol is
+# unchanged (see ScrcpyClient) and update scrcpyServerSha256 in app/build.gradle.kts.
+# When changing it, also update scrcpyServerSha256 in app/build.gradle.kts.
+scrcpy = "5.0.1"
 #build
 app-build-compileSDKVersion = "36"
 app-build-targetSDK = "36"
@@ -47,6 +54,9 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 indicator-fast-scroll = { module = "org.fossify:IndicatorFastScroll", version.ref = "indicatorFastScroll" }
 autofit-text-view = { module = "me.grantland:autofittextview", version.ref = "autofitTextView" }
 libphonenumber = { module = "com.googlecode.libphonenumber:libphonenumber", version.ref = "libphonenumberVersion" }
+#Shizuku
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 [plugins]
 android = { id = "com.android.application", version.ref = "gradlePlugins-agp" }
 kotlinSerialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

@@ -43,6 +43,8 @@ import com.novadial.phone.models.AudioRoute
 import kotlin.math.abs
 import kotlin.math.min
 
+// The button docks to a physical screen edge, so LEFT/RIGHT gravity is intended in every locale.
+@SuppressLint("RtlHardcoded")
 class FloatingButtonService : Service() {
 
     companion object {
@@ -54,6 +56,19 @@ class FloatingButtonService : Service() {
         fun resetHiddenState() {
             hiddenCallId = null
         }
+
+        /**
+         * Stops the service through a command instead of Context.stopService(). A service started with
+         * startForegroundService() that is stopped before it ran startForeground() makes Android crash the whole
+         * process (ForegroundServiceDidNotStartInTimeException), which also kills CallService and lets Telecom
+         * hand the ongoing call to the system dialer. Commands are delivered in order, so the service always
+         * calls startForeground() first and then stops itself.
+         */
+        const val ACTION_STOP = "com.novadial.phone.action.STOP_FLOATING_BUTTON"
+
+        /** True between a start request and the service's destruction; avoids starting the service just to stop it. */
+        @Volatile
+        var isStartRequested = false
     }
 
     private var windowManager: WindowManager? = null
@@ -94,6 +109,12 @@ class FloatingButtonService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundIfNeeded()
+
+        if (intent?.action == ACTION_STOP) {
+            removeFloatingView()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (CallManager.getPhoneState() == NoCall) {
             hiddenCallId = null
@@ -173,7 +194,7 @@ class FloatingButtonService : Service() {
     }
 
     // ImageButton already implements performClick(); the touch listener calls it on tap.
-    @SuppressLint("ClickableViewAccessibility", "RtlHardcoded")
+    @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingViewIfNeeded() {
         if (isBubbleHiddenForCurrentCall() || CallManager.getPhoneState() == NoCall || CallManager.getRingingCall() != null || CallManager.getState() == Call.STATE_RINGING) {
             removeFloatingView()
@@ -250,7 +271,6 @@ class FloatingButtonService : Service() {
         }
     }
 
-    @SuppressLint("RtlHardcoded")
     private fun showPopupMenu(anchorView: View) {
         try {
             val wrapper = ContextThemeWrapper(this, R.style.AppTheme)
@@ -444,7 +464,6 @@ class FloatingButtonService : Service() {
 
     // Dock 8dp from the left or right edge of the area apps may draw in. Android measures that area
     // without the camera cutout and navigation bar, so the whole button stays visible in every rotation.
-    @SuppressLint("RtlHardcoded")
     private fun snapToEdge(dockLeft: Boolean) {
         dockedLeft = dockLeft
         params.gravity = Gravity.TOP or (if (dockLeft) Gravity.LEFT else Gravity.RIGHT)
@@ -476,6 +495,7 @@ class FloatingButtonService : Service() {
     }
 
     override fun onDestroy() {
+        isStartRequested = false
         CallManager.removeListener(callManagerListener)
         removeFloatingView()
         windowManager = null

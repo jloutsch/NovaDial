@@ -1,5 +1,6 @@
 package com.novadial.phone.activities
 
+import android.widget.Toast
 import android.graphics.Color
 import androidx.core.content.ContextCompat
 import android.content.Intent
@@ -50,7 +51,13 @@ class SettingsActivity : SimpleActivity() {
         }
         private const val PICK_IMPORT_CONTACTS_INTENT = 3
         private const val PICK_EXPORT_CONTACTS_INTENT = 4
+
+        // Fossify's CustomizationActivity closes itself when "Main color" is tapped if the package
+        // isn't org.fossify.* and appRunCount exceeds this value (issue #80)
+        private const val CUSTOMIZATION_MAX_RUN_COUNT = 50
     }
+
+    private var appRunCountBeforeCustomization: Int? = null
 
     private val binding by viewBinding(ActivitySettingsBinding::inflate)
     private val json = Json {
@@ -89,6 +96,8 @@ class SettingsActivity : SimpleActivity() {
 
     override fun onResume() {
         super.onResume()
+        restoreAppRunCountAfterCustomization()
+        ensureValidAppIconColor()
         setupTopAppBar(binding.settingsAppbar, NavigationIcon.Arrow)
 
         setupCustomizeColors()
@@ -97,6 +106,7 @@ class SettingsActivity : SimpleActivity() {
         setupLanguage()
         setupDefaultDialer()
         setupManageBlockedNumbers()
+        setupCallRecordings()
         setupManageSpeedDial()
         setupChangeDateTimeFormat()
         setupFontSize()
@@ -292,7 +302,23 @@ class SettingsActivity : SimpleActivity() {
 
     private fun setupCustomizeColors() {
         binding.settingsColorCustomizationHolder.setOnClickListener {
+            capAppRunCountForCustomization()
             startCustomizationActivity()
+        }
+    }
+
+    private fun capAppRunCountForCustomization() {
+        val runCount = baseConfig.appRunCount
+        if (runCount > CUSTOMIZATION_MAX_RUN_COUNT) {
+            appRunCountBeforeCustomization = runCount
+            baseConfig.appRunCount = CUSTOMIZATION_MAX_RUN_COUNT
+        }
+    }
+
+    private fun restoreAppRunCountAfterCustomization() {
+        appRunCountBeforeCustomization?.let {
+            baseConfig.appRunCount = it
+            appRunCountBeforeCustomization = null
         }
     }
 
@@ -383,6 +409,12 @@ class SettingsActivity : SimpleActivity() {
                     launchSetDefaultDialerIntentSafe()
                 }
             }
+        }
+    }
+
+    private fun setupCallRecordings() {
+        binding.settingsCallRecordingSetupHolder.setOnClickListener {
+            startActivity(Intent(this@SettingsActivity, CallRecordingSettingsActivity::class.java))
         }
     }
 
@@ -584,26 +616,36 @@ class SettingsActivity : SimpleActivity() {
     }
 
     private fun setupDefaultContactAccount() {
-        // Label from the same lookup the contact editor uses, so a removed account shows as Device storage.
+        // Label from the same lookup the contact editor uses, so the row shows the account new contacts start on.
         val currentAccounts = AccountUtils.getAvailableAccounts(this)
-        binding.settingsDefaultContactAccount.text = currentAccounts[
-            AccountUtils.indexOfAccount(currentAccounts, config.defaultContactAccountName, config.defaultContactAccountType)
-        ].label
+        binding.settingsDefaultContactAccount.text = currentAccounts[defaultContactAccountIndex(currentAccounts)].label
         binding.settingsDefaultContactAccountHolder.setOnClickListener {
             val accounts = AccountUtils.getAvailableAccounts(this)
             val items = ArrayList(accounts.mapIndexed { index, account -> RadioItem(index, account.label) })
-            val checkedIndex = AccountUtils.indexOfAccount(
-                accounts,
-                config.defaultContactAccountName,
-                config.defaultContactAccountType
-            )
-            RadioGroupDialog(this@SettingsActivity, items, checkedIndex) {
+            RadioGroupDialog(this@SettingsActivity, items, defaultContactAccountIndex(accounts)) {
                 val selected = accounts[it as Int]
                 config.defaultContactAccountName = selected.name
                 config.defaultContactAccountType = selected.type
                 binding.settingsDefaultContactAccount.text = selected.label
+                if (AccountUtils.isLocalOrSim(selected)) {
+                    AccountUtils.getSystemCloudDefaultAccount(this)?.let { cloud ->
+                        toast(getString(R.string.local_save_blocked_by_cloud_default, cloud.name), Toast.LENGTH_LONG)
+                    }
+                }
             }
         }
+    }
+
+    private fun defaultContactAccountIndex(accounts: List<AccountUtils.ContactAccount>): Int {
+        val cloudDefault = AccountUtils.getSystemCloudDefaultAccount(this)
+        return AccountUtils.indexForNewContact(
+            accounts,
+            config.defaultContactAccountName,
+            config.defaultContactAccountType,
+            config.hasDefaultContactAccount,
+            cloudDefault?.name,
+            cloudDefault?.type
+        )
     }
 
     private fun setupDialpadVibrations() {
