@@ -12,7 +12,7 @@ import com.novadial.phone.helpers.DECLINE_CALL
 import com.novadial.phone.helpers.TOGGLE_MUTE
 import com.novadial.phone.helpers.TOGGLE_SPEAKER
 import com.novadial.phone.helpers.DISMISS_CALL_NOTIFICATION
-import com.novadial.phone.helpers.CallNotificationManager
+import com.novadial.phone.services.CallService
 import com.novadial.phone.models.AudioRoute
 
 class CallActionReceiver : BroadcastReceiver() {
@@ -52,11 +52,9 @@ class CallActionReceiver : BroadcastReceiver() {
             DISMISS_CALL_NOTIFICATION -> {
                 val state = CallManager.getState()
                 if (state != Call.STATE_DISCONNECTED && state != Call.STATE_DISCONNECTING) {
-                    val inCallService = CallManager.inCallService
-                    if (inCallService != null) {
-                        // Post via the service: CallStyle must stay a foreground-service notification
-                        CallNotificationManager(inCallService).setupNotification()
-                    }
+                    // Use the service's own manager: CallStyle must stay a foreground-service notification,
+                    // and a second manager would bypass its post throttle
+                    (CallManager.inCallService as? CallService)?.callNotificationManager?.setupNotification()
                 }
             }
         }

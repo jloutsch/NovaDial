@@ -26,7 +26,7 @@ import com.novadial.phone.helpers.CallLogWatcher
 import com.novadial.phone.helpers.RecentsHelper
 
 class CallService : InCallService() {
-    private val callNotificationManager by lazy { CallNotificationManager(this) }
+    val callNotificationManager by lazy { CallNotificationManager(this) }
 
     // Service-level audio manager ensures the call-waiting tone stops even if
     // CallActivity is in the background when the ringing call is removed.

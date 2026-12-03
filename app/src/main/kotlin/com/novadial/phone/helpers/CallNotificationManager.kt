@@ -45,6 +45,7 @@ class CallNotificationManager(private val context: Context) {
 
     private val notificationManager = context.notificationManager
     private val callContactAvatarHelper = CallContactAvatarHelper(context)
+    @Volatile
     private var currentSessionToken = 0L
     private var lastPostedCallHandle: String? = null
     private var lastPostedContact: CallContact? = null
@@ -53,7 +54,8 @@ class CallNotificationManager(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var lastPostTime = 0L
     private var pendingNotification: Notification? = null
-    private val postPending = Runnable { pendingNotification?.let { publish(it) } }
+    private var pendingToken = 0L
+    private val postPending = Runnable { pendingNotification?.let { publish(it, pendingToken) } }
 
     // Call before CallManager learns about the call, so no listener refresh can post a heads-up first
     fun markLowPriority(call: Call) {
@@ -139,7 +141,7 @@ class CallNotificationManager(private val context: Context) {
             context,
             ACCEPT_CALL_CODE,
             acceptCallIntent,
-            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
 
         val declineCallIntent = Intent(context, CallActionReceiver::class.java).apply { action = DECLINE_CALL }
@@ -147,7 +149,7 @@ class CallNotificationManager(private val context: Context) {
             context,
             DECLINE_CALL_CODE,
             declineCallIntent,
-            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
 
         val muteCallIntent = Intent(context, CallActionReceiver::class.java).apply { action = TOGGLE_MUTE }
@@ -302,26 +304,30 @@ class CallNotificationManager(private val context: Context) {
         val notification = builder.build()
         if (token != currentSessionToken) return
         if (targetCall.getStateCompat() == callState || CallManager.getState() == callState) {
-            throttledPublish(notification)
+            throttledPublish(notification, token)
         }
     }
 
     // Android drops updates above 5 per second, which can lose the last call state (e.g. "answered")
     @Synchronized
-    private fun throttledPublish(notification: Notification) {
+    private fun throttledPublish(notification: Notification, token: Long) {
+        if (token != currentSessionToken) return
         handler.removeCallbacks(postPending)
         val wait = lastPostTime + MIN_POST_INTERVAL_MS - SystemClock.elapsedRealtime()
-        if (wait <= 0) {
-            publish(notification)
+        // The full-screen intent is attached to one build per call, so it must never be replaced while pending
+        if (wait <= 0 || notification.fullScreenIntent != null) {
+            publish(notification, token)
         } else {
             pendingNotification = notification
+            pendingToken = token
             handler.postDelayed(postPending, wait)
         }
     }
 
     @Synchronized
-    private fun publish(notification: Notification) {
+    private fun publish(notification: Notification, token: Long) {
         pendingNotification = null
+        if (token != currentSessionToken) return
         lastPostTime = SystemClock.elapsedRealtime()
         val service = context as? Service
         if (service != null) {
@@ -361,13 +367,13 @@ class CallNotificationManager(private val context: Context) {
     }
 
     fun cancelNotification() {
-        currentSessionToken++
         lastPostedCallHandle = null
         lastPostedContact = null
         lastPostedAvatar = null
         postedFullScreenIntentCallKey = null
         lowPriorityCallKey = null
         synchronized(this) {
+            currentSessionToken++
             lastPostTime = 0L
             handler.removeCallbacks(postPending)
             pendingNotification = null
