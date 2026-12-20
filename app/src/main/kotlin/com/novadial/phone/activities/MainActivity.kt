@@ -49,6 +49,8 @@ import com.novadial.phone.helpers.ContactsCache
 import com.novadial.phone.helpers.RecentsHelper
 import com.novadial.phone.helpers.tabsList
 import com.novadial.phone.helpers.CallLogWatcher
+import com.novadial.phone.helpers.CallManager
+import com.novadial.phone.helpers.NoCall
 import com.novadial.phone.models.Events
 import org.greenrobot.eventbus.EventBus
 import org.greenrobot.eventbus.Subscribe
@@ -68,7 +70,7 @@ class MainActivity : SimpleActivity() {
     private var storedShowTabs = 0
     private var storedFontSize = 0
     private var storedStartNameWithSurname = false
-    private var launchedActivity = false
+    private var launchedOwnScreen = false
     private var userLeftApp = false
     var cachedContacts = ArrayList<Contact>()
 
@@ -174,7 +176,7 @@ class MainActivity : SimpleActivity() {
 
         // The activity survives Home and app switches, so apply "Tab to open at app start" on the way back too.
         // For "Last used tab" getDefaultTab() returns the page saved in onPause, so nothing moves.
-        launchedActivity = false
+        launchedOwnScreen = false
         if (userLeftApp) {
             userLeftApp = false
             binding.mainTabsHolder.getTabAt(getDefaultTab())?.select()
@@ -184,16 +186,18 @@ class MainActivity : SimpleActivity() {
         clearMissedCallsIfRecentsShown()
     }
 
-    // Starting any activity from here also fires onUserLeaveHint, and coming back from those must keep the tab.
+    // Starting an activity from here also fires onUserLeaveHint. Coming back from NovaDial's own screens keeps
+    // the tab; other apps (e.g. SMS) count as leaving, since Back from them and the launcher icon look the same.
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
         super.startActivityForResult(intent, requestCode, options)
-        launchedActivity = true
+        launchedOwnScreen = intent.resolveActivity(packageManager)?.packageName == packageName
     }
 
+    // The call screen is started by CallService, not from here, and must keep the tab too.
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        userLeftApp = !launchedActivity
+        userLeftApp = !launchedOwnScreen && CallManager.getPhoneState() == NoCall
     }
 
     // The missed-call notification reaches a running MainActivity here; it always shows Call History.
