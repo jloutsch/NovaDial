@@ -196,6 +196,16 @@ class MainActivity : SimpleActivity() {
         userLeftApp = !launchedActivity
     }
 
+    // The missed-call notification reaches a running MainActivity here; it always shows Call History.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW && config.showTabs and TAB_CALL_HISTORY > 0) {
+            userLeftApp = false
+            binding.mainTabsHolder.getTabAt(getTabIndexOf(TAB_CALL_HISTORY))?.select()
+        }
+    }
+
     // tabSelectedAction doesn't fire for a tab that is already selected, so missed calls viewed on an
     // already-open Recents tab were never marked as seen. Telecom then re-reported every one of them
     // after a reboot (issue #99).
