@@ -68,6 +68,8 @@ class MainActivity : SimpleActivity() {
     private var storedShowTabs = 0
     private var storedFontSize = 0
     private var storedStartNameWithSurname = false
+    private var launchedActivity = false
+    private var userLeftApp = false
     var cachedContacts = ArrayList<Contact>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -170,8 +172,28 @@ class MainActivity : SimpleActivity() {
             }
         }
 
+        // The activity survives Home and app switches, so apply "Tab to open at app start" on the way back too.
+        // For "Last used tab" getDefaultTab() returns the page saved in onPause, so nothing moves.
+        launchedActivity = false
+        if (userLeftApp) {
+            userLeftApp = false
+            binding.mainTabsHolder.getTabAt(getDefaultTab())?.select()
+        }
+
         checkShortcuts()
         clearMissedCallsIfRecentsShown()
+    }
+
+    // Starting any activity from here also fires onUserLeaveHint, and coming back from those must keep the tab.
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        super.startActivityForResult(intent, requestCode, options)
+        launchedActivity = true
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        userLeftApp = !launchedActivity
     }
 
     // tabSelectedAction doesn't fire for a tab that is already selected, so missed calls viewed on an
