@@ -70,6 +70,8 @@ import com.novadial.phone.helpers.ContactsCache
 import com.novadial.phone.models.Events
 import org.greenrobot.eventbus.EventBus
 import java.io.ByteArrayOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 
 class ContactDetailsActivity : SimpleActivity() {
     private val binding by viewBinding(ActivityContactDetailsBinding::inflate)
@@ -182,6 +184,9 @@ class ContactDetailsActivity : SimpleActivity() {
             return
         }
 
+        // An edit cut off by leaving the screen (e.g. the missed-call notification closes it) reopens with its draft.
+        if (contactId != -1L && readEditDraft() != null) autoEditPending = true
+
         if (contactId == -1L) {
             isNewContact = true
             firstName = prefillName
@@ -284,6 +289,25 @@ class ContactDetailsActivity : SimpleActivity() {
         setupTopAppBar(binding.contactDetailsAppbar, NavigationIcon.Arrow)
         setupToolbarMenu()
         loadContactData()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Covers every way out, including ones that close this screen for good (onSaveInstanceState doesn't).
+        if (editDialog?.isShowing == true) saveEditDraft?.invoke()
+    }
+
+    private val editDraftFile get() = File(noBackupFilesDir, "contact_edit_draft.json")
+
+    // One draft at a time, for an existing contact. Kept in noBackupFilesDir so it never goes into a backup.
+    private fun readEditDraft(): JSONObject? = try {
+        JSONObject(editDraftFile.readText()).takeIf { it.getLong("contactId") == contactId }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun deleteEditDraft() {
+        editDraftFile.delete()
     }
 
     private fun setupToolbarMenu() {
@@ -735,6 +759,7 @@ class ContactDetailsActivity : SimpleActivity() {
     }
 
     private var editDialog: AlertDialog? = null
+    private var saveEditDraft: (() -> Unit)? = null
     private var editPhotoImageView: ImageView? = null
     private var editCallerBgImageView: ImageView? = null
     private var selectedCallerBgUri: Uri? = null
@@ -888,6 +913,8 @@ class ContactDetailsActivity : SimpleActivity() {
             }
 
             val dialogBinding = DialogEditContactBinding.inflate(layoutInflater)
+            // shortcut: the draft keeps text, numbers and account, not a newly picked photo or caller background.
+            val draft = if (contactId != -1L) readEditDraft() else null
             selectedPhotoUri = null
             selectedCallerBgUri = null
             isPhotoRemoved = false
@@ -931,6 +958,15 @@ class ContactDetailsActivity : SimpleActivity() {
             dialogBinding.editFirstName.setText(firstName)
             dialogBinding.editMiddleName.setText(middleName)
             dialogBinding.editSurname.setText(surname)
+            if (draft != null) {
+                dialogBinding.editFirstName.setText(draft.optString("firstName"))
+                dialogBinding.editMiddleName.setText(draft.optString("middleName"))
+                dialogBinding.editSurname.setText(draft.optString("surname"))
+                dialogBinding.editNickname.setText(draft.optString("nickname"))
+                dialogBinding.editEmail.setText(draft.optString("email"))
+                dialogBinding.editAddress.setText(draft.optString("address"))
+                dialogBinding.editNotes.setText(draft.optString("notes"))
+            }
 
             // Setup Account Selection Spinner
             // New contacts start on the default account from settings. Existing contacts show
@@ -963,7 +999,10 @@ class ContactDetailsActivity : SimpleActivity() {
                     initialAccountType
                 )
             }
-            dialogBinding.editAccountSpinner.setSelection(initialAccountIndex)
+            val draftAccountIndex = draft?.let { d ->
+                availableAccounts.indexOfFirst { it.name == d.optString("accountName") && it.type == d.optString("accountType") }
+            } ?: -1
+            dialogBinding.editAccountSpinner.setSelection(if (draftAccountIndex >= 0) draftAccountIndex else initialAccountIndex)
 
             // Pre-fill Photo
             SimpleContactsHelper(this).loadContactImage(currentPhotoUriString, dialogBinding.editContactPhoto, contactName)
@@ -987,8 +1026,17 @@ class ContactDetailsActivity : SimpleActivity() {
 
             // Populate Phone Numbers list rows in Edit Dialog
             val editPhoneList = ArrayList<PhoneNumberData>()
-            for (p in phoneNumbersList) {
-                editPhoneList.add(p.copy())
+            val draftPhones = draft?.optJSONArray("phones")
+            if (draftPhones != null) {
+                // The draft keeps each row's dataId so saving updates the existing numbers instead of adding copies.
+                for (i in 0 until draftPhones.length()) {
+                    val p = draftPhones.getJSONObject(i)
+                    editPhoneList.add(PhoneNumberData(p.optLong("dataId", -1L), p.optString("number"), p.optInt("type"), p.optString("label")))
+                }
+            } else {
+                for (p in phoneNumbersList) {
+                    editPhoneList.add(p.copy())
+                }
             }
             if (editPhoneList.isEmpty()) {
                 editPhoneList.add(PhoneNumberData(number = "", type = ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE))
@@ -1048,7 +1096,46 @@ class ContactDetailsActivity : SimpleActivity() {
                 rebuildEditPhoneRows()
             }
 
+            fun collectEditedPhoneNumbers() {
+                for (i in 0 until dialogBinding.editPhoneNumbersContainer.childCount) {
+                    val rowView = dialogBinding.editPhoneNumbersContainer.getChildAt(i)
+                    val rowBinding = ItemEditPhoneNumberBinding.bind(rowView)
+                    val num = rowBinding.editPhoneNumber.text.toString().trim()
+                    if (i < editPhoneList.size) {
+                        editPhoneList[i].number = num
+                    }
+                }
+            }
+
+            saveEditDraft = save@{
+                if (contactId == -1L) return@save
+                collectEditedPhoneNumbers()
+                val account = availableAccounts.getOrNull(dialogBinding.editAccountSpinner.selectedItemPosition)
+                val phones = JSONArray()
+                editPhoneList.forEach {
+                    phones.put(JSONObject().put("dataId", it.dataId).put("number", it.number).put("type", it.type).put("label", it.label))
+                }
+                val json = JSONObject()
+                    .put("contactId", contactId)
+                    .put("firstName", dialogBinding.editFirstName.text.toString())
+                    .put("middleName", dialogBinding.editMiddleName.text.toString())
+                    .put("surname", dialogBinding.editSurname.text.toString())
+                    .put("nickname", dialogBinding.editNickname.text.toString())
+                    .put("email", dialogBinding.editEmail.text.toString())
+                    .put("address", dialogBinding.editAddress.text.toString())
+                    .put("notes", dialogBinding.editNotes.text.toString())
+                    .put("accountName", account?.name ?: "")
+                    .put("accountType", account?.type ?: "")
+                    .put("phones", phones)
+                try {
+                    editDraftFile.writeText(json.toString())
+                } catch (_: Exception) {
+                    // Losing the draft only brings back the old behavior; don't break leaving the screen over it.
+                }
+            }
+
             dialogBinding.cancelEditButton.setOnClickListener {
+                deleteEditDraft()
                 editDialog?.dismiss()
                 if (contactId == -1L) {
                     finish()
@@ -1061,15 +1148,7 @@ class ContactDetailsActivity : SimpleActivity() {
                 dialogBinding.saveContactButton.isEnabled = false
                 dialogBinding.cancelEditButton.isEnabled = false
 
-                // Collect edited phone values from child views
-                for (i in 0 until dialogBinding.editPhoneNumbersContainer.childCount) {
-                    val rowView = dialogBinding.editPhoneNumbersContainer.getChildAt(i)
-                    val rowBinding = ItemEditPhoneNumberBinding.bind(rowView)
-                    val num = rowBinding.editPhoneNumber.text.toString().trim()
-                    if (i < editPhoneList.size) {
-                        editPhoneList[i].number = num
-                    }
-                }
+                collectEditedPhoneNumbers()
 
                 val newFirstName = dialogBinding.editFirstName.text.toString().trim()
                 val newMiddleName = dialogBinding.editMiddleName.text.toString().trim()
@@ -1115,10 +1194,12 @@ class ContactDetailsActivity : SimpleActivity() {
                         accountName, accountType, nickname, email, address, notes
                     )
                 }
+                deleteEditDraft()
                 editDialog?.dismiss()
             }
 
-            getAlertDialogBuilder().apply {
+            // Back and a tap outside cancel the editor, so they drop the draft like Cancel does.
+            getAlertDialogBuilder().setOnCancelListener { deleteEditDraft() }.apply {
                 setupDialogStuff(dialogBinding.root, this) { alertDialog ->
                     editDialog = alertDialog
                 }
